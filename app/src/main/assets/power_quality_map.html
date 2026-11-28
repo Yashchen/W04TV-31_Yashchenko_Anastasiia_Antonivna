@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>Power Quality Monitor — карта енергетичних об'єктів</title>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+          integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
+    <style>
+        html, body, #map { height: 100%; width: 100%; margin: 0; padding: 0; background: #edf2f3; }
+        .leaflet-popup-content-wrapper { border-radius: 10px; }
+        .leaflet-popup-content { font-family: Arial, sans-serif; font-size: 13px; line-height: 1.45; }
+        .pq-marker { width: 22px; height: 22px; border: 3px solid #ffffff; border-radius: 50%; box-shadow: 0 1px 7px rgba(0,0,0,.45); }
+        .pq-good { background: #16a36a; }
+        .pq-warning { background: #e6a23c; }
+        .pq-critical { background: #e34b4b; }
+        .pq-selected { outline: 4px solid rgba(27, 147, 210, .35); transform: scale(1.15); }
+        .pq-user { width: 18px; height: 18px; border: 3px solid white; border-radius: 50%; background: #2389e8; box-shadow: 0 0 0 7px rgba(35,137,232,.2); }
+        .map-credit { position: absolute; z-index: 1000; bottom: 0; left: 0; padding: 2px 6px; background: rgba(255,255,255,.84); color: #333; font: 10px Arial, sans-serif; }
+        .map-credit a { color: #1769aa; }
+    </style>
+</head>
+<body>
+<div id="map"></div>
+<div class="map-credit">Map data &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a></div>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+        integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<script>
+(function () {
+    const defaultCenter = [50.4501, 30.5234];
+    const map = L.map('map', { zoomControl: true }).setView(defaultCenter, 13);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        maxZoom: 19,
+        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+    }).addTo(map);
+
+    let markers = {};
+    let userMarker = null;
+    let previousSelectedId = null;
+    let previousFocusRequest = 0;
+    let previouslyHadUserLocation = false;
+
+    function escapeHtml(value) {
+        return String(value == null ? '' : value)
+            .replaceAll('&', '&amp;').replaceAll('<', '&lt;')
+            .replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#039;');
+    }
+
+    function iconFor(item, selected) {
+        let statusClass = item.qualityStatus === 'CRITICAL' ? 'pq-critical' :
+            (item.qualityStatus === 'WARNING' ? 'pq-warning' : 'pq-good');
+        return L.divIcon({
+            className: '',
+            html: '<div class="pq-marker ' + statusClass + (selected ? ' pq-selected' : '') + '"></div>',
+            iconSize: [28, 28],
+            iconAnchor: [14, 14],
+            popupAnchor: [0, -12]
+        });
+    }
+
+    window.updateMapState = function (objects, selectedId, userLat, userLon, focusRequest) {
+        objects = Array.isArray(objects) ? objects : [];
+        Object.keys(markers).forEach(function (id) { map.removeLayer(markers[id]); });
+        markers = {};
+
+        objects.forEach(function (item) {
+            const selected = selectedId != null && Number(selectedId) === Number(item.id);
+            const marker = L.marker([item.latitude, item.longitude], { icon: iconFor(item, selected) }).addTo(map);
+            const popup = '<b>' + escapeHtml(item.name) + '</b><br>' +
+                escapeHtml(item.type) + '<br>' +
+                'Напруга: ' + escapeHtml(item.nominalVoltageKv) + ' кВ<br>' +
+                'Потужність: ' + escapeHtml(item.activePowerKw) + ' кВт<br>' +
+                'THD: ' + escapeHtml(item.thdPercent) + ' %<br>' +
+                'Стан: ' + escapeHtml(item.statusTitle) + '<br>' +
+                '<small>' + escapeHtml(item.description) + '</small>';
+            marker.bindPopup(popup);
+            marker.on('click', function () {
+                if (window.AndroidBridge && window.AndroidBridge.onAssetSelected) {
+                    window.AndroidBridge.onAssetSelected(String(item.id));
+                }
+            });
+            markers[item.id] = marker;
+        });
+
+        if (userMarker) {
+            map.removeLayer(userMarker);
+            userMarker = null;
+        }
+        const hasUserLocation = typeof userLat === 'number' && typeof userLon === 'number' &&
+            Number.isFinite(userLat) && Number.isFinite(userLon);
+        if (hasUserLocation) {
+            const userIcon = L.divIcon({
+                className: '', html: '<div class="pq-user"></div>',
+                iconSize: [24, 24], iconAnchor: [12, 12]
+            });
+            userMarker = L.marker([userLat, userLon], { icon: userIcon, zIndexOffset: 1000 })
+                .addTo(map).bindPopup('Ваше поточне місцезнаходження');
+        }
+
+        if (selectedId != null && Number(selectedId) !== Number(previousSelectedId) && markers[selectedId]) {
+            map.setView(markers[selectedId].getLatLng(), Math.max(map.getZoom(), 15), { animate: true });
+            markers[selectedId].openPopup();
+        }
+        // Коли GPS уперше надає координати, автоматично показуємо користувача на мапі.
+        if (hasUserLocation && !previouslyHadUserLocation && selectedId == null) {
+            map.setView([userLat, userLon], 13, { animate: true });
+            if (userMarker) userMarker.openPopup();
+        }
+        if (focusRequest !== previousFocusRequest && hasUserLocation) {
+            map.setView([userLat, userLon], 15, { animate: true });
+            if (userMarker) userMarker.openPopup();
+        }
+        previousSelectedId = selectedId;
+        previousFocusRequest = focusRequest;
+        previouslyHadUserLocation = hasUserLocation;
+    };
+})();
+</script>
+</body>
+</html>
